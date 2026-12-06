@@ -7,12 +7,14 @@ import hashlib
 import hmac
 import sqlite3
 import secrets
-from pathlib import Path
-from datetime import datetime
+import csv
 import io
+from pathlib import Path
+from datetime import datetime, timedelta
 import html
 
 import streamlit as st
+import streamlit.components.v1 as components
 from dotenv import load_dotenv
 from streamlit_autorefresh import st_autorefresh
 from langchain_gigachat import GigaChat as LC_GigaChat
@@ -87,6 +89,32 @@ def save_json_file(path, data):
         temp_path.replace(path)
     except OSError as exc:
         st.error(f"Не удалось сохранить {path.name}: {exc}")
+
+
+def set_cookie(name, value, days=7):
+    js = f"""
+    <script>
+    document.cookie = "{name}={value}; path=/; max-age={days*24*60*60}; SameSite=Lax";
+    </script>
+    """
+    components.html(js, height=0)
+
+def get_cookie(name):
+    js = f"""
+    <script>
+    function getCookie(name) {{
+        let matches = document.cookie.match(new RegExp(
+            "(?:^|; )" + name.replace(/([\.$?*|{{}}\(\)\[\]\\\/\+^])/g, '\\$1') + "=([^;]*)"
+        ));
+        return matches ? decodeURIComponent(matches[1]) : null;
+    }}
+    const val = getCookie("{name}");
+    if (val) {{
+        window.parent.postMessage({{type: 'streamlit:setComponentValue', value: val}}, '*');
+    }}
+    </script>
+    """
+    return components.html(js, height=0)
 
 
 def init_state():
@@ -329,8 +357,12 @@ def page_test():
                 correct_set = set(current_q["correct_answers"])
                 selected_set = set(selected)
                 
-                is_correct = (selected_set == correct_set)
-                is_partial = bool(selected_set.intersection(correct_set)) and not is_correct
+                # Исправленная логика
+                has_wrong_selections = bool(selected_set - correct_set)
+                has_all_correct = correct_set.issubset(selected_set)
+                
+                is_correct = (not has_wrong_selections) and has_all_correct
+                is_partial = (not has_wrong_selections) and (not has_all_correct) and bool(selected_set)
 
                 st.session_state.user_answers.append({
                     "question": current_q["question"],
@@ -370,7 +402,7 @@ def page_test():
                 st.markdown(f"**Правильный ответ:** {', '.join(last_answer['correct_answer'])}")
 
             st.markdown(f"""
-            <div style="background: rgba(99, 140, 255, 0.1); border: 1px solid rgba(99, 140, 255, 0.2); border-radius: 12px; padding: 1rem; color: var(--text-main); margin-top: 1rem;">
+            <div style="background: rgba(99, 140, 255, 0.1); border: 1px solid rgba(99, 140, 255, 0.2); border-radius: 12px; padding: 1rem; color: var(--text-main); margin-top: 1rem; margin-bottom: 1.5rem;">
                 <b>Объяснение:</b> {current_q['explanation']}
             </div>
             """, unsafe_allow_html=True)
@@ -469,7 +501,6 @@ def page_test():
                     st.image(image_bytes, caption=upload.name, use_container_width=True)
 
                 if image_bytes:
-                    # Reuse OCR text across Streamlit reruns for the same uploaded file.
                     file_cache_key = hashlib.sha256(
                         upload.name.encode("utf-8") + file_bytes
                     ).hexdigest()
@@ -644,26 +675,40 @@ def page_stats():
     """, unsafe_allow_html=True)
 
     if history:
-        st.markdown('<div class="chart-container"><h3>Динамика правильных ответов</h3></div>', unsafe_allow_html=True)
+        st.markdown('<div class="chart-container"><h3>Динамика за неделю</h3></div>', unsafe_allow_html=True)
         
-        recent_history = [h for h in history[-10:] if h["total"]]
+        # Генерируем последние 7 дней (включая сегодня)
+        today = datetime.now().date()
+        last_7_days = [today - timedelta(days=i) for i in range(6, -1, -1)]
         
-        if recent_history:
-            bars_html = '<div class="custom-chart">'
-            for h in recent_history:
-                percent = round(h["correct"] / h["total"] * 100)
-                date_str = h["date"][:10]
+        # Словарь для русских названий дней
+        ru_days = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
+        
+        bars_html = '<div class="custom-chart">'
+        for day in last_7_days:
+            # Ищем тесты за этот день
+            day_quizzes = [h for h in history if datetime.fromisoformat(h["date"]).date() == day]
+            
+            if day_quizzes:
+                correct = sum(h["correct"] for h in day_quizzes)
+                total = sum(h["total"] for h in day_quizzes)
+                percent = round(correct / total * 100) if total else 0
                 color = "var(--accent)" if percent >= 50 else "#ef4444"
+                label = ru_days[day.weekday()]
+            else:
+                percent = 0
+                color = "var(--glass-border)" # Серый для пустых дней
+                label = ru_days[day.weekday()]
                 
-                bars_html += f'''
-                <div class="chart-bar-wrapper">
-                    <div class="chart-bar-value">{percent}%</div>
-                    <div class="chart-bar" style="height: {max(percent, 5)}%; background: {color};"></div>
-                    <div class="chart-bar-label">{date_str[5:]}</div>
-                </div>
-                '''
-            bars_html += '</div>'
-            st.markdown(bars_html, unsafe_allow_html=True)
+            bars_html += f'''
+            <div class="chart-bar-wrapper">
+                <div class="chart-bar-value" style="color: {'var(--text-main)' if percent > 0 else 'var(--text-muted)'};">{percent}%</div>
+                <div class="chart-bar" style="height: {max(percent, 2)}%; background: {color};"></div>
+                <div class="chart-bar-label">{label}</div>
+            </div>
+            '''
+        bars_html += '</div>'
+        st.markdown(bars_html, unsafe_allow_html=True)
     else:
         st.info("Пока нет данных. Пройди первый тест!")
 
@@ -748,8 +793,24 @@ def page_settings():
                 st.rerun()
 
     st.markdown("### Данные")
-    export = {"app": APP_NAME, "version": APP_VERSION, "exported_at": datetime.now().isoformat(timespec="seconds"), "settings": s, "history": st.session_state.quiz_history, "weak_questions": st.session_state.weak_data}
-    st.download_button("Скачать мои результаты (JSON)", data=json.dumps(export, ensure_ascii=False, indent=2), file_name="ai_teacher_results.json", mime="application/json")
+    
+    # --- CSV ВМЕСТО JSON ---
+    csv_buffer = io.StringIO()
+    writer = csv.writer(csv_buffer, delimiter=';')
+    
+    writer.writerow(["Дата", "Всего вопросов", "Правильно", "Неправильно", "Процент"])
+    for h in st.session_state.quiz_history:
+        percent = round(h["correct"] / h["total"] * 100) if h["total"] else 0
+        dt = datetime.fromisoformat(h["date"]).strftime("%d.%m.%Y %H:%M")
+        writer.writerow([dt, h["total"], h["correct"], h["wrong"], f"{percent}%"])
+        
+    st.download_button(
+        label="📥 Скачать историю (CSV для Excel)",
+        data=csv_buffer.getvalue().encode('utf-8-sig'),
+        file_name="my_history.csv",
+        mime="text/csv",
+        use_container_width=True
+    )
 
     if st.button("Очистить историю"):
         st.session_state.quiz_history = []
@@ -760,7 +821,7 @@ def page_settings():
     st.write(f"**Название:** {APP_NAME}")
     st.write(f"**Версия:** {APP_VERSION}")
     st.write(f"**Автор:** {AUTHOR}")
-    st.write("**Технологии:** Python, Streamlit, GigaChat API, JSON")
+    st.write("**Технологии:** Python, Streamlit, GigaChat API, CSV")
 
 
 def page_about():
@@ -981,6 +1042,8 @@ def login_screen():
                     if user and verify_password(password, user[3]):
                         st.session_state.logged_in = True
                         st.session_state.username = user[1]
+                        # Сохраняем в куки
+                        set_cookie("ai_teacher_user", user[1])
                         st.session_state.quiz_history = load_json_file(get_user_file("history"), [])
                         st.session_state.weak_data = load_json_file(get_user_file("weak"), [])
                         st.rerun()
@@ -1028,8 +1091,22 @@ def login_screen():
 def main():
     st.set_page_config(page_title=APP_NAME, page_icon="📘", layout="wide", initial_sidebar_state="expanded")
     init_state()
-    auth_db()  # Ensure the users table exists before the login query runs.
+    auth_db()
     apply_theme()
+
+    # Пытаемся восстановить сессию из куки
+    if not st.session_state.get("logged_in", False):
+        get_cookie("ai_teacher_user")
+        
+        if "session_cookie" in st.session_state and st.session_state.session_cookie:
+            with sqlite3.connect(AUTH_DB) as conn:
+                user = conn.execute("SELECT username FROM users WHERE username=?", (st.session_state.session_cookie,)).fetchone()
+            if user:
+                st.session_state.logged_in = True
+                st.session_state.username = user[0]
+                st.session_state.quiz_history = load_json_file(get_user_file("history"), [])
+                st.session_state.weak_data = load_json_file(get_user_file("weak"), [])
+                st.rerun()
 
     if not st.session_state.get("logged_in", False):
         login_screen()
@@ -1072,6 +1149,8 @@ def main():
         st.session_state.username = ""
         st.session_state.quiz_history = []
         st.session_state.weak_data = []
+        # Очищаем куки
+        set_cookie("ai_teacher_user", "", days=0)
         st.rerun()
 
     if st.session_state.current_page == "test": page_test()
