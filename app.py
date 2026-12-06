@@ -14,7 +14,6 @@ from datetime import datetime, timedelta
 import html
 
 import streamlit as st
-import streamlit.components.v1 as components
 from dotenv import load_dotenv
 from streamlit_autorefresh import st_autorefresh
 from langchain_gigachat import GigaChat as LC_GigaChat
@@ -89,32 +88,6 @@ def save_json_file(path, data):
         temp_path.replace(path)
     except OSError as exc:
         st.error(f"Не удалось сохранить {path.name}: {exc}")
-
-
-def set_cookie(name, value, days=7):
-    js = f"""
-    <script>
-    document.cookie = "{name}={value}; path=/; max-age={days*24*60*60}; SameSite=Lax";
-    </script>
-    """
-    components.html(js, height=0)
-
-def get_cookie(name):
-    js = f"""
-    <script>
-    function getCookie(name) {{
-        let matches = document.cookie.match(new RegExp(
-            "(?:^|; )" + name.replace(/([\.$?*|{{}}\(\)\[\]\\\/\+^])/g, '\\$1') + "=([^;]*)"
-        ));
-        return matches ? decodeURIComponent(matches[1]) : null;
-    }}
-    const val = getCookie("{name}");
-    if (val) {{
-        window.parent.postMessage({{type: 'streamlit:setComponentValue', value: val}}, '*');
-    }}
-    </script>
-    """
-    return components.html(js, height=0)
 
 
 def init_state():
@@ -357,7 +330,6 @@ def page_test():
                 correct_set = set(current_q["correct_answers"])
                 selected_set = set(selected)
                 
-                # Исправленная логика
                 has_wrong_selections = bool(selected_set - correct_set)
                 has_all_correct = correct_set.issubset(selected_set)
                 
@@ -677,16 +649,12 @@ def page_stats():
     if history:
         st.markdown('<div class="chart-container"><h3>Динамика за неделю</h3></div>', unsafe_allow_html=True)
         
-        # Генерируем последние 7 дней (включая сегодня)
         today = datetime.now().date()
         last_7_days = [today - timedelta(days=i) for i in range(6, -1, -1)]
-        
-        # Словарь для русских названий дней
         ru_days = {0: "Пн", 1: "Вт", 2: "Ср", 3: "Чт", 4: "Пт", 5: "Сб", 6: "Вс"}
         
         bars_html = '<div class="custom-chart">'
         for day in last_7_days:
-            # Ищем тесты за этот день
             day_quizzes = [h for h in history if datetime.fromisoformat(h["date"]).date() == day]
             
             if day_quizzes:
@@ -694,19 +662,16 @@ def page_stats():
                 total = sum(h["total"] for h in day_quizzes)
                 percent = round(correct / total * 100) if total else 0
                 color = "var(--accent)" if percent >= 50 else "#ef4444"
-                label = ru_days[day.weekday()]
             else:
                 percent = 0
-                color = "var(--glass-border)" # Серый для пустых дней
-                label = ru_days[day.weekday()]
+                color = "var(--glass-border)"
                 
-            bars_html += f'''
-            <div class="chart-bar-wrapper">
-                <div class="chart-bar-value" style="color: {'var(--text-main)' if percent > 0 else 'var(--text-muted)'};">{percent}%</div>
-                <div class="chart-bar" style="height: {max(percent, 2)}%; background: {color};"></div>
-                <div class="chart-bar-label">{label}</div>
-            </div>
-            '''
+            label = ru_days[day.weekday()]
+            text_color = 'var(--text-main)' if percent > 0 else 'var(--text-muted)'
+            
+            # Собираем HTML в одну строку без лишних пробелов и переносов
+            bars_html += f'<div class="chart-bar-wrapper"><div class="chart-bar-value" style="color: {text_color};">{percent}%</div><div class="chart-bar" style="height: {max(percent, 2)}%; background: {color};"></div><div class="chart-bar-label">{label}</div></div>'
+            
         bars_html += '</div>'
         st.markdown(bars_html, unsafe_allow_html=True)
     else:
@@ -796,16 +761,17 @@ def page_settings():
     
     # --- CSV ВМЕСТО JSON ---
     csv_buffer = io.StringIO()
-    writer = csv.writer(csv_buffer, delimiter=';')
+    writer = csv.writer(csv_buffer, delimiter=';', quoting=csv.QUOTE_MINIMAL)
     
     writer.writerow(["Дата", "Всего вопросов", "Правильно", "Неправильно", "Процент"])
     for h in st.session_state.quiz_history:
         percent = round(h["correct"] / h["total"] * 100) if h["total"] else 0
-        dt = datetime.fromisoformat(h["date"]).strftime("%d.%m.%Y %H:%M")
+        # Только дата, без времени
+        dt = datetime.fromisoformat(h["date"]).strftime("%Y-%m-%d")
         writer.writerow([dt, h["total"], h["correct"], h["wrong"], f"{percent}%"])
         
     st.download_button(
-        label="📥 Скачать историю (CSV для Excel)",
+        label="Скачать историю (Excel)",
         data=csv_buffer.getvalue().encode('utf-8-sig'),
         file_name="my_history.csv",
         mime="text/csv",
@@ -1042,8 +1008,8 @@ def login_screen():
                     if user and verify_password(password, user[3]):
                         st.session_state.logged_in = True
                         st.session_state.username = user[1]
-                        # Сохраняем в куки
-                        set_cookie("ai_teacher_user", user[1])
+                        # Сохраняем пользователя в URL
+                        st.query_params["user"] = user[1]
                         st.session_state.quiz_history = load_json_file(get_user_file("history"), [])
                         st.session_state.weak_data = load_json_file(get_user_file("weak"), [])
                         st.rerun()
@@ -1094,13 +1060,12 @@ def main():
     auth_db()
     apply_theme()
 
-    # Пытаемся восстановить сессию из куки
+    # Восстановление сессии из URL
     if not st.session_state.get("logged_in", False):
-        get_cookie("ai_teacher_user")
-        
-        if "session_cookie" in st.session_state and st.session_state.session_cookie:
+        query_user = st.query_params.get("user")
+        if query_user:
             with sqlite3.connect(AUTH_DB) as conn:
-                user = conn.execute("SELECT username FROM users WHERE username=?", (st.session_state.session_cookie,)).fetchone()
+                user = conn.execute("SELECT username FROM users WHERE username=?", (query_user,)).fetchone()
             if user:
                 st.session_state.logged_in = True
                 st.session_state.username = user[0]
@@ -1149,8 +1114,8 @@ def main():
         st.session_state.username = ""
         st.session_state.quiz_history = []
         st.session_state.weak_data = []
-        # Очищаем куки
-        set_cookie("ai_teacher_user", "", days=0)
+        # Очищаем URL
+        st.query_params.clear()
         st.rerun()
 
     if st.session_state.current_page == "test": page_test()
